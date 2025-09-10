@@ -1,0 +1,6 @@
+click>=8.0
+questionary>=2.0
+pandas>=1.5
+numpy>=1.21
+scikit-learn>=1.0
+spacy>=3.0
