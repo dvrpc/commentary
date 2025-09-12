@@ -1,6 +1,7 @@
 import json
 import re
 import sys
+import platform
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 import questionary
@@ -75,7 +76,17 @@ def resolve_path(base: Path, path_str: str, must_exist: bool = False, descriptio
         click.echo(f"[info] Using {description}: {resolved}")
 
     if must_exist and not resolved.exists():
-        raise click.ClickException(f"File not found: {resolved}")
+        cwd = Path.cwd()
+        msg = f"\n[error] File not found: {resolved}\n"
+        msg += f"Current working directory: {cwd}\n"
+        msg += f"Base directory: {base}\n"
+        if platform.system().lower().startswith("win") and " " in str(base):
+            msg += (
+                "\n[hint] It looks like your base path contains spaces. "
+                "In Windows CMD or PowerShell, make sure to quote the path, e.g.:\n"
+                f'  --base-dir "{base}"\n'
+            )
+        raise click.ClickException(msg)
 
     return resolved
 
@@ -213,11 +224,11 @@ def cli(ctx, base_dir):
     ctx.obj["BASE_DIR"] = Path(base_dir) if base_dir else Path.cwd()
 
 @cli.command()
-@click.argument("input_csv", type=click.Path(exists=True, dir_okay=False))
+@click.argument("input_csv", type=click.Path(exists=False, dir_okay=False))
 @click.option("--out-dir", type=click.Path(file_okay=False), default="out", show_default=True)
 @click.option("--id-col", default="comment_id", show_default=True, help="Column name for unique comment id.")
 @click.option("--text-col", default="raw_text", show_default=True, help="Column name for raw comment text.")
-@click.option("--whitelist", type=click.Path(exists=True, dir_okay=False), help="JSON list or dict of entity strings to keep.")
+@click.option("--whitelist", type=click.Path(exists=False, dir_okay=False), help="JSON list or dict of entity strings to keep.")
 @click.option("--whitelist-types", default="name", show_default=True,
               help="Comma-separated types that honor whitelist: subset of name,address,zip,url,phone,email")
 @click.option("--spacy-model", default="en_core_web_sm", show_default=True, help="spaCy model for name redaction.")
@@ -230,6 +241,7 @@ def cli(ctx, base_dir):
 @click.option("--keep-phones/--redact-phones", default=False, show_default=True, help="Do not redact phones.")
 @click.option("--keep-addresses/--redact-addresses", default=False, show_default=True, help="Do not redact addresses (street/PO box).")
 @click.option("--keep-zips/--redact-zips", default=False, show_default=True, help="Do not redact zip codes.")
+@click.pass_context
 def clean(ctx, input_csv, out_dir, id_col, text_col, whitelist, spacy_model, whitelist_types,
           keep_urls, redact_types, keep_names, keep_emails, keep_phones, keep_addresses, keep_zips):
     """
@@ -240,15 +252,15 @@ def clean(ctx, input_csv, out_dir, id_col, text_col, whitelist, spacy_model, whi
     input_path = resolve_path(base, input_csv, must_exist=True, description="input CSV")
     outp = resolve_path(base, out_dir, must_exist=False, description="output directory")
     outp.mkdir(parents=True, exist_ok=True)
+    out_file = outp / "cleaned_comments.csv"
 
-    wl = load_whitelist(Path(whitelist)) if whitelist else {"name": set(), "address": set(), "zip": set(), "url": set(), "phone": set(), "email": set()}
-    enabled = {t.strip() for t in whitelist_types.split(",") if t.strip()}
-    
-    df = pd.read_csv(input_path, dtype={id_col: str})
-    if id_col not in df.columns or text_col not in df.columns:
-        raise click.ClickException(f"Input must have columns '{id_col}' and '{text_col}'")
+    wl_path = resolve_path(base, whitelist, must_exist=False, description="whitelist file") if whitelist else None
+    if wl_path:
+        wl = load_whitelist(wl_path)
+    else:
+        click.echo("[warn] No whitelist provided — proceeding with empty whitelist.")
+        wl = {k: set() for k in ALL_REDACT_TYPES}
 
-    # Build active redact set from --redact-types, then apply per-type keep overrides
     rt = {t.strip() for t in redact_types.split(",") if t.strip()}
     invalid = rt - ALL_REDACT_TYPES
     if invalid:
@@ -260,11 +272,27 @@ def clean(ctx, input_csv, out_dir, id_col, text_col, whitelist, spacy_model, whi
     if keep_phones:    active.discard("phone")
     if keep_addresses: active.discard("address")
     if keep_zips:      active.discard("zip")
-    if keep_urls:      active.discard("url")  # legacy flag → same effect
+    if keep_urls:      active.discard("url")
+
+    enabled = {t.strip() for t in whitelist_types.split(",") if t.strip()}
+
+    click.echo(f"[info] Redaction types active: {', '.join(sorted(active))}")
+    click.echo(f"[info] Output file will be written to: {out_file}")
+
+    df = pd.read_csv(input_path, dtype={id_col: str})
+    if id_col not in df.columns or text_col not in df.columns:
+        raise click.ClickException(f"Input must have columns '{id_col}' and '{text_col}'")
 
     redacted, hits, normalized = [], [], []
     for t in df[text_col].fillna(""):
-        red_t, h = redact_text(t, wl, enabled, spacy_model, keep_urls=keep_urls, active_types=active)
+        red_t, h = redact_text(
+            t,
+            wl,
+            enabled,
+            spacy_model,
+            keep_urls=keep_urls,
+            active_types=active
+        )
         redacted.append(red_t)
         hits.append(json.dumps(h, ensure_ascii=False))
         normalized.append(normalize_for_dedupe(red_t))
@@ -276,9 +304,8 @@ def clean(ctx, input_csv, out_dir, id_col, text_col, whitelist, spacy_model, whi
         "pii_hits": hits,
         "normalized_text": normalized,
     })
-    out_file = outp / "cleaned_comments.csv"
     out.to_csv(out_file, index=False)
-    click.echo(f"[ok] Wrote {out_file}")
+    click.echo(f"[ok] Wrote cleaned comments to {out_file}")
 
 @cli.command()
 @click.option("--cleaned", type=click.Path(exists=False, dir_okay=False),
