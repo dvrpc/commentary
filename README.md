@@ -122,11 +122,52 @@ commentary clean INPUT_CSV [OPTIONS]
 | `--keep-phones / --redact-phones` | `--redact-phones` | Do not redact phone numbers. |
 | `--keep-addresses / --redact-addresses` | `--redact-addresses` | Do not redact street addresses and PO Boxes. |
 | `--keep-zips / --redact-zips` | `--redact-zips` | Do not redact ZIP codes. |
+|`--extra-cols TEXT` | -- | Comma-separated list of extra source columns to preserve in `cleaned_comments.csv`. |
 
 **Output:**  
 Creates `<out-dir>/cleaned_comments.csv` with columns:
 
-- `comment_id`, `raw_text`, `redacted_text`, `pii_hits`, `normalized_text`
+- `comment_id`, `raw_text`, `redacted_text`, `pii_hits`, `normalized_text`, `extra columns`
+
+---
+
+### 1a. Normalize Names - `commentary normalize-names`
+
+Standardize person names in the "from" field and text column. Uses a persistent conversion map (`name_conversion_map.json`) so staff
+only review each unique name once. Names in the whitelist are ignored and left unchanged.
+
+**Usage:**
+
+```bash
+commentary normalize-names [OPTIONS]
+```
+
+**Options:**
+
+| Option                   | Default                    | Description                                                                             |
+| ------------------------ | -------------------------- | --------------------------------------------------------------------------------------- |
+| `--cleaned FILE`         | `out/cleaned_comments.csv` | Input CSV from the `clean` command.                                                     |
+| `--out-dir PATH`         | `out`                      | Directory to write outputs and conversion map.                                          |
+| `--from-col TEXT`        | `from`                     | Column to use as the "From" field for normalization (e.g. `author`).                    |
+| `--text-col TEXT`        | `redacted_text`            | Column containing comment text to normalize.                                            |
+| `--extra-cols TEXT`      | --                         | Comma-separated list of extra columns to preserve in the normalized output.             |
+| `--whitelist FILE`       | `whitelist.json`           | Path to `whitelist.json` (names here are never converted).                              |
+| `--auto / --interactive` | `--interactive`            | Run automatically without prompts (`--auto`) or review interactively (`--interactive`). |
+
+**Interactive Review:**
+For each new name found (not in the whitelist or map):
+
+- `y` -- Accept suggested conversion (`John Smith → J Smith`)
+- `n` -- Reject (keep original)
+- `m` -- Modify (enter a custom normalization)
+
+**Output:**
+Creates:
+
+- `<out-dir>/normalized_comments.csv` -- includes original and
+  normalized fields
+- `<out-dir>/name_conversion_map.json` -- persistent mapping of reviewed
+  names
 
 ---
 
